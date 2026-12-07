@@ -28,10 +28,12 @@ import { fileURLToPath } from "node:url";
 import { snapshotPaths } from "../edit/snapshot.ts";
 import {
 	parseFrontmatterLenient,
+	parseSkillFile,
 	SKILL_NAME_MAX,
 	SKILL_NAME_RE,
 	validateCreate,
 } from "./frontmatter.ts";
+import { canonicalPath } from "./guard.ts";
 import { stringArray, type VisibleSkill } from "./index-transform.ts";
 
 export const SKILL_MD = "SKILL.md";
@@ -401,6 +403,16 @@ export function patchSkill(
 			rolledBack: false,
 		};
 	}
+	// Never turn a loadable skill into one pi skips with a startup warning.
+	// (An already-broken file may still be patched, e.g. to fix it.)
+	const after = parseSkillFile(updated);
+	if (!after.ok && parseSkillFile(content).ok) {
+		return {
+			ok: false,
+			error: `patch would break the SKILL.md — nothing written: ${after.error}`,
+			rolledBack: false,
+		};
+	}
 
 	const snapshot = snapshotPaths([skillMdPath]);
 	try {
@@ -570,7 +582,8 @@ export function resolveSkillMdPath(
 	else if (input.startsWith("file://")) input = fileURLToPath(input);
 	const absolute = isAbsolute(input) ? resolve(input) : resolve(cwd, input);
 	if (absolute.split("/").pop() !== SKILL_MD) return null;
-	const rel = relative(skillsRoot, absolute);
+	// Symlinked roots (an agent dir linking to the shared skills dir): compare real paths.
+	const rel = relative(canonicalPath(skillsRoot), canonicalPath(absolute));
 	if (rel.length === 0 || rel.startsWith("..")) return null;
 	return absolute;
 }

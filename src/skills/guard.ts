@@ -4,20 +4,41 @@
  * (patch/delete require a seen skill) and the tier-2 hint (never re-hint a
  * skill already read).
  *
- * Keys are RESOLVED absolute paths (extension resolves the read input against
- * cwd before marking). bash `cat` never marks — tracking keys on the read
+ * Keys are CANONICAL absolute paths (symlinks resolved): an agent dir whose
+ * `skills` is a symlink to the shared skills dir can be read by either path,
+ * and both must name the same skill. bash `cat` never marks — tracking keys on the read
  * tool only (spec: same strictness as hermes).
  *
- * Pure module: no pi imports, no fs access.
+ * Pure module: no pi imports.
  */
 
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+/**
+ * `path` with symlinks resolved. A path that does not exist (yet, or any
+ * more — a move's source) resolves its longest existing ancestor and keeps
+ * the rest, so it still matches the key it had while it existed.
+ */
+export function canonicalPath(path: string): string {
+	const tail: string[] = [];
+	let head = path;
+	for (;;) {
+		try {
+			return join(realpathSync(head), ...tail);
+		} catch {
+			const parent = dirname(head);
+			if (parent === head) return path;
+			tail.unshift(basename(head));
+			head = parent;
+		}
+	}
+}
 
 export interface SeenMap {
 	/** Record a resolved SKILL.md path as read (dedupes silently). */
 	mark(path: string): void;
-	/** True when this exact resolved SKILL.md path was read this session. */
+	/** True when this SKILL.md (by canonical path) was read this session. */
 	has(path: string): boolean;
 	/** A seen SKILL.md moved: the entry follows it (no-op when `from` was unseen). */
 	rename(from: string, to: string): void;
@@ -29,13 +50,13 @@ export function createSeenMap(): SeenMap {
 	const seen = new Set<string>();
 	return {
 		mark(path) {
-			seen.add(path);
+			seen.add(canonicalPath(path));
 		},
 		has(path) {
-			return seen.has(path);
+			return seen.has(canonicalPath(path));
 		},
 		rename(from, to) {
-			if (seen.delete(from)) seen.add(to);
+			if (seen.delete(canonicalPath(from))) seen.add(canonicalPath(to));
 		},
 		paths() {
 			return [...seen];

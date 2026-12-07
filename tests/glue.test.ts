@@ -76,7 +76,12 @@ function fakePi(): { api: ExtensionAPI; captured: Captured } {
 	return { api: api as unknown as ExtensionAPI, captured };
 }
 
-function fakeCtx(cwd: string, hasUI = false, idle = true): ExtensionContext {
+function fakeCtx(
+	cwd: string,
+	hasUI = false,
+	idle = true,
+	branch: unknown[] = [],
+): ExtensionContext {
 	return {
 		cwd,
 		hasUI,
@@ -84,6 +89,7 @@ function fakeCtx(cwd: string, hasUI = false, idle = true): ExtensionContext {
 		ui: { notify: () => {}, setWidget: () => {} },
 		sessionManager: {
 			getSessionId: () => process.env.PI_SESSION_ID ?? "glue-test",
+			getBranch: () => branch,
 		},
 	} as unknown as ExtensionContext;
 }
@@ -700,7 +706,43 @@ describe("skill_write glue (US-004)", () => {
 		expect(result2.systemPrompt).toContain("## Skills");
 	});
 
-	test("guard: patch refused before read, allowed after (via handler wiring); create works", async () => {
+	test("hint: a reloaded session rebuilds its hinted set from the branch and does not hint again", async () => {
+		enableSkillWrite();
+		const entry = (name: string, description: string) =>
+			`  <skill>\n    <name>${name}</name>\n    <description>${description}</description>\n    <location>${join(agentDir, "skills", "hintcat", name, "SKILL.md")}</location>\n  </skill>`;
+		const native = [
+			"<available_skills>",
+			entry("zebra-quokka-deploy", "Use when a zebra quokka deploy stalls"),
+			...Array.from({ length: 20 }, (_, i) =>
+				entry(`filler-${i}`, `Use when handling thing ${i}`),
+			),
+			"</available_skills>",
+		].join("\n");
+		type Out = { message?: { customType: string; content: string } };
+		const turn = async (branch: unknown[]) => {
+			const { api, captured } = fakePi();
+			const mod = await import("../extensions/skill-write.ts");
+			mod.default(api);
+			await startSession(captured, fakeCtx(root, false, true, branch));
+			const before = captured.handlers.get("before_agent_start") ?? [];
+			return (await before[0]?.(
+				{
+					type: "before_agent_start",
+					prompt: "the zebra quokka deploy is stuck",
+					systemPrompt: native,
+				},
+				fakeCtx(root, false, true, branch),
+			)) as Out;
+		};
+		const first = await turn([]);
+		expect(first.message?.customType).toBe("skill-hint");
+		expect(first.message?.content).toContain("zebra-quokka-deploy/SKILL.md");
+		// Reload: the branch holds that hint → no repeat.
+		const reloaded = await turn([{ type: "custom_message", ...first.message }]);
+		expect(reloaded.message).toBeUndefined();
+	});
+
+	test("guard: own create needs no re-read; next session refuses before read, allows after (via handler wiring)", async () => {
 		enableSkillWrite();
 		const { api, captured } = fakePi();
 		const mod = await import("../extensions/skill-write.ts");
@@ -731,6 +773,23 @@ describe("skill_write glue (US-004)", () => {
 			),
 		).toContain("Rules with why.");
 
+		// The agent wrote it this session: patch straight away (the create
+		// reply's merge advice used to hit the guard here).
+		const own = (await skillWrite.execute(
+			"p-own",
+			{
+				name: "guard-skill",
+				action: "patch",
+				old_string: "# guard-skill",
+				new_string: "# guard-skill v2",
+			},
+			undefined,
+			undefined,
+			fakeCtx(root),
+		)) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+		expect(own.isError).toBeUndefined();
+
+		await startSession(captured, fakeCtx(root)); // next session: nothing seen
 		const refused = (await skillWrite.execute(
 			"p0",
 			{
@@ -773,6 +832,11 @@ describe("skill_write glue (US-004)", () => {
 				fakeCtx(root),
 			);
 		}
+		// The read also counts for this cwd's core group.
+		const usage = JSON.parse(
+			readFileSync(join(agentDir, "pi-utils-skill-usage.json"), "utf8"),
+		);
+		expect(usage.dirs[root]["guard-skill"].score).toBeGreaterThan(0);
 		const patched = (await skillWrite.execute(
 			"p1",
 			{
@@ -944,6 +1008,7 @@ describe("skill_write glue (US-004)", () => {
 		const before = join(agentDir, "skills", "mv-from", "mv-skill", "SKILL.md");
 		const after = join(agentDir, "skills", "mv-to", "mv-skill", "SKILL.md");
 
+		await startSession(captured, fakeCtx(root)); // next session: nothing seen
 		const unread = await run("m2", {
 			name: "mv-skill",
 			action: "move",

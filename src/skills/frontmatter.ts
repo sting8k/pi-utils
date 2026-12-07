@@ -62,7 +62,12 @@ export function parseSkillFile(content: string): FrontmatterResult {
 		parsed = parseYaml(fmText);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, error: `frontmatter YAML does not parse: ${message}` };
+		// Most common cause: an unquoted value containing ": " (pi then
+		// warns on every start and drops the skill).
+		return {
+			ok: false,
+			error: `frontmatter YAML does not parse: ${message}\nA value that contains ": " or starts with a quote must be double-quoted, e.g. description: "Use when <trigger>: <detail>"`,
+		};
 	}
 	if (
 		parsed === null ||

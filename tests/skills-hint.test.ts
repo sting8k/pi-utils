@@ -6,7 +6,9 @@ import {
 	buildHintIndex,
 	createActivityLog,
 	createPromptHistory,
+	formatHint,
 	HINT_MAX,
+	hintedNames,
 	rankHints,
 } from "../src/skills/hint.ts";
 import type { VisibleSkill } from "../src/skills/index-transform.ts";
@@ -58,6 +60,38 @@ describe("tier-2 hint ranking (US-005)", () => {
 		).toEqual([]);
 	});
 
+	test("description-only matches never qualify — a prompt word must be in the name or tags", () => {
+		const terms = (p: string) => createPromptHistory().terms(p);
+		const local = buildHintIndex([
+			skill(
+				"pet-prompt-writer",
+				"Schreibe Prompts wenn der Benutzer nach einem Monster fragt",
+			),
+			...corpus,
+		]);
+		// Many rare description words match, none in the name: no hint.
+		expect(
+			rankHints(
+				local,
+				terms("wenn der Benutzer einem fragt"),
+				new Set(),
+				new Set(),
+			),
+		).toEqual([]);
+		// Description words alone stay silent; the tag makes them count.
+		expect(
+			rankHints(local, terms("word documents"), new Set(), new Set()),
+		).toEqual([]);
+		expect(
+			rankHints(
+				local,
+				terms("office word documents"),
+				new Set(),
+				new Set(),
+			).map((h) => h.name),
+		).toEqual(["docx"]);
+	});
+
 	test("session signals never qualify a skill alone, only re-order prompt matches; exclude drops repeats", () => {
 		const log = createActivityLog();
 		log.note("bash", { command: "FOO=1 git rebase main" });
@@ -81,6 +115,15 @@ describe("tier-2 hint ranking (US-005)", () => {
 			new Set(["acme-guilds-status-list"]),
 		);
 		expect(again.map((h) => h.name)).not.toContain("acme-guilds-status-list");
+	});
+
+	test("hintedNames reads back what formatHint wrote (reload keeps the hinted set)", () => {
+		const body = formatHint([
+			corpus[0] as VisibleSkill,
+			corpus[3] as VisibleSkill,
+		]);
+		expect(hintedNames(body)).toEqual(["acme-guilds-status-list", "docx"]);
+		expect(hintedNames("unrelated text")).toEqual([]);
 	});
 
 	test("repeated framing (mail envelope) stops counting; markup attributes never count", () => {
@@ -119,6 +162,54 @@ describe("cross-session usage file (US-005)", () => {
 			...loadUsage(file, t0 + 7 * USAGE_HALF_LIFE_MS).scores.keys(),
 		];
 		expect(names).toEqual(["c"]);
+	});
+
+	test("per-directory usage: the cwd's own skills rank first, global fills the rest; new dir → global order", () => {
+		const file = join(dir, "dirs.json");
+		const t0 = 1_000_000_000_000;
+		for (let i = 0; i < 9; i++) {
+			recordUse(file, "sec-skill", t0, "/w/audits/t1");
+		}
+		recordUse(file, "other-skill", t0, "/w/audits/t1");
+		recordUse(file, "dev-skill", t0, "/w/pi-utilities");
+		const at = (cwd?: string) => loadUsage(file, t0, cwd).scores;
+		const order = (cwd: string) =>
+			[...at(cwd)].sort((x, y) => y[1] - x[1]).map(([n]) => n);
+		// One local read beats nine reads elsewhere.
+		expect(order("/w/pi-utilities")).toEqual([
+			"dev-skill",
+			"sec-skill",
+			"other-skill",
+		]);
+		expect(order("/w/audits/t1")).toEqual([
+			"sec-skill",
+			"other-skill",
+			"dev-skill",
+		]);
+		// A directory with no usage of its own ranks like the global tally.
+		const fresh = at("/w/new-repo");
+		expect(fresh.get("sec-skill") ?? 0).toBeGreaterThan(
+			fresh.get("dev-skill") ?? 0,
+		);
+		expect(at().get("sec-skill")).toBeCloseTo(9);
+
+		// Old format (no `dirs`) still loads; a stale directory is pruned on write.
+		writeFileSync(
+			file,
+			JSON.stringify({
+				skills: { old: { score: 2, ts: t0 } },
+				dirs: { "/w/stale": { old: { score: 1, ts: t0 } } },
+			}),
+		);
+		recordUse(file, "new", t0 + 7 * USAGE_HALF_LIFE_MS, "/w/here");
+		const saved = JSON.parse(readFileSync(file, "utf8"));
+		expect(Object.keys(saved.dirs)).toEqual(["/w/here"]);
+		writeFileSync(
+			file,
+			JSON.stringify({ skills: { old: { score: 2, ts: t0 } } }),
+		);
+		expect(loadUsage(file, t0, "/w/x").warning).toBeUndefined();
+		expect(loadUsage(file, t0).scores.get("old")).toBeCloseTo(2);
 	});
 
 	test("corrupt file → empty usage + warning, never throws; next use rewrites it", () => {
