@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	lstatSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -222,5 +229,17 @@ describe("cross-session usage file (US-005)", () => {
 		expect(JSON.parse(readFileSync(file, "utf8")).skills.a.score).toBe(1);
 		expect(loadUsage(file, Date.now()).warning).toBeUndefined();
 		expect(loadUsage(join(dir, "missing.json"), 0).warning).toBeUndefined();
+	});
+
+	test("a symlinked usage file stays a link and the shared file gets the use", () => {
+		// An agent dir that links its usage file to a shared agent dir.
+		const t0 = 1_000_000_000_000;
+		const shared = join(dir, "shared.json");
+		const link = join(dir, "linked.json");
+		recordUse(shared, "a", t0);
+		symlinkSync(shared, link);
+		recordUse(link, "b", t0);
+		expect(lstatSync(link).isSymbolicLink()).toBe(true);
+		expect(loadUsage(shared, t0).scores.get("b")).toBe(1);
 	});
 });

@@ -16,11 +16,13 @@
  *
  * Corrupt / unreadable file → empty usage + a warning (never throws); the
  * next recorded use rewrites a fresh file. Writes are read-merge-write with
- * an atomic rename so two concurrent sessions lose at most one tick.
+ * an atomic rename so two concurrent sessions lose at most one tick. The
+ * rename targets the real path: an agent dir that symlinks this file to a
+ * shared one must keep the link, not get a private copy.
  *
  * Pure module: no pi imports.
  */
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 
 export const USAGE_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_BELOW = 0.05;
@@ -147,9 +149,15 @@ export function recordUse(
 		for (const [dir, t] of Object.entries(data.dirs)) {
 			if (prune(t, now)) delete data.dirs[dir];
 		}
-		const tmp = `${file}.${process.pid}.tmp`;
+		let target = file;
+		try {
+			target = realpathSync(file);
+		} catch {
+			// not created yet
+		}
+		const tmp = `${target}.${process.pid}.tmp`;
 		writeFileSync(tmp, `${JSON.stringify(data)}\n`);
-		renameSync(tmp, file);
+		renameSync(tmp, target);
 	} catch {
 		// usage is advisory
 	}
