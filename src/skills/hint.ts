@@ -36,6 +36,13 @@ export const HINT_MIN_SCORE = 7;
  */
 const HINT_TAIL_RATIO = 0.5;
 /**
+ * Prompts sent by another extension (`pi.sendUserMessage`: agent mail, briefs)
+ * need two distinct prompt words in a skill's name/tags. They are long and
+ * full of generic words ("check", "test", "agent") that sit in many names,
+ * so one shared word hinted skills the agent almost never read.
+ */
+export const EXTENSION_MIN_KEY_TERMS = 2;
+/**
  * Session signals (cwd, touched paths, tool / command names) only boost a
  * skill the prompt already matched — never qualify one alone. Otherwise a
  * repo whose name is a common skill prefix ("pi-…") hints its skills on every
@@ -133,15 +140,16 @@ export function buildHintIndex(skills: VisibleSkill[]): HintIndex {
 
 /**
  * Skills above the score floor, best first, at most HINT_MAX, minus `exclude`
- * (by name). Only `prompt` terms qualify a skill — and one of them must be in
- * its name or tags; `context` terms add CONTEXT_WEIGHT of their score to
- * skills the prompt already matched.
+ * (by name). Only `prompt` terms qualify a skill — and `minKeyTerms` of them
+ * must be in its name or tags; `context` terms add CONTEXT_WEIGHT of their
+ * score to skills the prompt already matched.
  */
 export function rankHints(
 	index: HintIndex,
 	prompt: Set<string>,
 	context: Set<string>,
 	exclude: Set<string>,
+	minKeyTerms = 1,
 ): VisibleSkill[] {
 	const boost = new Map<string, number>();
 	const ctxOnly = new Set([...context].filter((t) => !prompt.has(t)));
@@ -150,7 +158,9 @@ export function rankHints(
 	}
 	const keyed = new Set(
 		index.docs
-			.filter((d) => [...d.key].some((t) => prompt.has(t)))
+			.filter(
+				(d) => [...d.key].filter((t) => prompt.has(t)).length >= minKeyTerms,
+			)
 			.map((d) => d.skill.name),
 	);
 	const scored = scoreAll(index, prompt, exclude)

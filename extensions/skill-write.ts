@@ -54,6 +54,7 @@ import {
 	buildHintIndex,
 	createActivityLog,
 	createPromptHistory,
+	EXTENSION_MIN_KEY_TERMS,
 	formatHint,
 	type HintIndex,
 	hintedNames,
@@ -68,7 +69,7 @@ import {
 	type VisibleSkill,
 } from "../src/skills/index-transform.ts";
 import { createNudgeTracker } from "../src/skills/nudge.ts";
-import { loadUsage, recordUse } from "../src/skills/usage.ts";
+import { loadUsage, recordUse, usageDirKey } from "../src/skills/usage.ts";
 import {
 	createSkill,
 	deleteSkill,
@@ -173,7 +174,12 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		if (pending && !event.isError) {
 			// Usage counts a skill once per session — re-reads add no evidence.
 			if (layerEnabled && !seen.has(pending)) {
-				recordUse(usageFile, basename(dirname(pending)), Date.now(), ctx.cwd);
+				recordUse(
+					usageFile,
+					basename(dirname(pending)),
+					Date.now(),
+					usageDirKey(ctx.cwd),
+				);
 			}
 			seen.mark(pending);
 		}
@@ -183,13 +189,19 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	// Text of the last prompt another extension sent; the hint gate is stricter for it.
+	let extensionPrompt: string | undefined;
+	pi.on("input", (event) => {
+		extensionPrompt = event.source === "extension" ? event.text : undefined;
+	});
+
 	// ONE handler: tier-1 catalog + rules block + tier-2 hint, single return.
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!layerEnabled) return undefined; // kill-switch: passthrough native
 		let systemPrompt = event.systemPrompt;
 		if (settings.skills.index !== "native") {
 			if (catalog === undefined) {
-				const usage = loadUsage(usageFile, Date.now(), ctx.cwd);
+				const usage = loadUsage(usageFile, Date.now(), usageDirKey(ctx.cwd));
 				if (usage.warning) {
 					ctx.ui.notify(
 						`pi-utils skill-write: skill usage file ignored — ${usage.warning}`,
@@ -228,6 +240,7 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 				prompts.terms(prompt),
 				activity.tokens(ctx.cwd),
 				exclude,
+				prompt === extensionPrompt ? EXTENSION_MIN_KEY_TERMS : 1,
 			);
 			if (hits.length > 0) {
 				for (const hit of hits) hinted.add(hit.name);

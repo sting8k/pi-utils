@@ -78,9 +78,9 @@ A compressed image comes with a note telling the agent to use `original: true` w
 
 `skill_write` manages skills under `~/.pi/agent/skills/<category>/<name>/SKILL.md`. Each change is snapshotted and rolled back on failure, and a skill must be read before it can be changed (a skill the agent created in the same session counts as read). It also:
 
-- replaces Pi's `<available_skills>` list with a compact index, built once per session so the system prompt stays the same across turns. Small skill sets list every description; large ones list names by category plus the 15 most-used, counting what was used in the current directory first
+- replaces Pi's `<available_skills>` list with a compact index, built once per session so the system prompt stays the same across turns. Small skill sets list every description; large ones list names by category plus the 15 most-used, counting what was used in the current directory first (a git worktree counts as its main checkout)
 - hides skills whose `platforms`, `requires`, or `dirs` frontmatter does not match
-- suggests up to 3 relevant skills when a word of the prompt is in a skill's name or tags (`skills.hint`). A skill is suggested once per session, also across reloads
+- suggests up to 3 relevant skills when a word of the prompt is in a skill's name or tags; a prompt sent by another extension needs two (`skills.hint`). A skill is suggested once per session, also across reloads
 - on `create`, lists the 3 existing skills closest to the new one, so the agent can merge into one that already covers the lesson
 - reminds the agent to save lessons every 10 iterations (`skills.nudgeInterval`, `0` turns it off)
 

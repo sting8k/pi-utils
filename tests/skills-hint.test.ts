@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -23,6 +26,7 @@ import {
 	loadUsage,
 	recordUse,
 	USAGE_HALF_LIFE_MS,
+	usageDirKey,
 } from "../src/skills/usage.ts";
 
 const skill = (name: string, description: string, tags: string[] = []) =>
@@ -122,6 +126,17 @@ describe("tier-2 hint ranking (US-005)", () => {
 			new Set(["acme-guilds-status-list"]),
 		);
 		expect(again.map((h) => h.name)).not.toContain("acme-guilds-status-list");
+	});
+
+	test("minKeyTerms 2: one name word plus description words no longer qualifies; two name words do", () => {
+		const terms = (p: string) => createPromptHistory().terms(p);
+		const names = (p: string, min?: number) =>
+			rankHints(index, terms(p), new Set(), new Set(), min).map((s) => s.name);
+		expect(names("rebase moves")).toContain("rebase-conflict-extracted-code");
+		expect(names("rebase moves", 2)).toEqual([]);
+		expect(names("rebase hit a conflict", 2)).toEqual([
+			"rebase-conflict-extracted-code",
+		]);
 	});
 
 	test("hintedNames reads back what formatHint wrote (reload keeps the hinted set)", () => {
@@ -229,6 +244,33 @@ describe("cross-session usage file (US-005)", () => {
 		expect(JSON.parse(readFileSync(file, "utf8")).skills.a.score).toBe(1);
 		expect(loadUsage(file, Date.now()).warning).toBeUndefined();
 		expect(loadUsage(join(dir, "missing.json"), 0).warning).toBeUndefined();
+	});
+
+	test("usageDirKey: a linked worktree keys as its main checkout; other dirs as themselves", () => {
+		const base = realpathSync(dir);
+		const main = join(base, "repo");
+		const wt = join(base, "repo-wt");
+		const git = (...args: string[]) =>
+			expect(spawnSync("git", args, { cwd: main }).status).toBe(0);
+		mkdirSync(main);
+		git("init", "-q");
+		git(
+			"-c",
+			"user.name=t",
+			"-c",
+			"user.email=t@t",
+			"commit",
+			"-q",
+			"--allow-empty",
+			"-m",
+			"x",
+		);
+		git("worktree", "add", "-q", wt, "-b", "wt");
+		mkdirSync(join(wt, "sub"));
+		expect(usageDirKey(wt)).toBe(main);
+		expect(usageDirKey(join(wt, "sub"))).toBe(join(main, "sub"));
+		expect(usageDirKey(main)).toBe(main);
+		expect(usageDirKey(base)).toBe(base);
 	});
 
 	test("a symlinked usage file stays a link and the shared file gets the use", () => {

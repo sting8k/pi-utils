@@ -6,8 +6,8 @@
  * One small JSON file under the agent dir:
  * `{ skills: { <name>: { score, ts } }, dirs: { <cwd>: { <name>: { score, ts } } } }`.
  * `skills` is the global tally; `dirs` keeps the same tally per working
- * directory, so the core group leans to what is used HERE (older versions
- * read `skills` only).
+ * directory (a linked git worktree counts as its main checkout), so the core
+ * group leans to what is used HERE (older versions read `skills` only).
  * Keyed by skill NAME (not path) so usage survives moving a skill between
  * categories. `score` is the decayed use-count as of `ts` (ms epoch); a use
  * adds 1 after decaying the old score by 0.5^(age / HALF_LIFE). Entries that
@@ -23,6 +23,7 @@
  * Pure module: no pi imports.
  */
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 
 export const USAGE_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_BELOW = 0.05;
@@ -97,6 +98,32 @@ function readFile(file: string): { data: UsageFile; warning?: string } {
  * global score into the local one was tried and dropped: skills used heavily
  * in one project still crowded the core of every other project.
  */
+/**
+ * The `dirs` key for `cwd`: inside a linked git worktree it is the same path
+ * in the main checkout, so a new worktree starts from the repo's history.
+ * Anything else (main checkout, submodule, no git) keys as itself.
+ */
+export function usageDirKey(cwd: string): string {
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		let text: string;
+		try {
+			text = readFileSync(join(dir, ".git"), "utf8");
+		} catch (e) {
+			// A `.git` directory (EISDIR) is a main checkout; only a missing one walks up.
+			if ((e as NodeJS.ErrnoException).code !== "ENOENT") return cwd;
+			if (dirname(dir) === dir) return cwd;
+			continue;
+		}
+		const gitdir = /^gitdir:\s*(.+)$/m.exec(text)?.[1];
+		const main = gitdir
+			? /^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(
+					resolve(dir, gitdir.trim()),
+				)?.[1]
+			: undefined;
+		return main ? join(main, relative(dir, cwd)) : cwd;
+	}
+}
+
 export function loadUsage(
 	file: string,
 	now: number,
