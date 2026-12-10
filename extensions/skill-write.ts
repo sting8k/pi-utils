@@ -21,7 +21,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
 	type ExtensionAPI,
 	getAgentDir,
@@ -54,8 +54,10 @@ import {
 	buildHintIndex,
 	createActivityLog,
 	createPromptHistory,
+	EXTENSION_MIN_KEY_TERMS,
 	formatHint,
 	type HintIndex,
+	hintedNames,
 	nearestSkills,
 	rankHints,
 } from "../src/skills/hint.ts";
@@ -67,7 +69,7 @@ import {
 	type VisibleSkill,
 } from "../src/skills/index-transform.ts";
 import { createNudgeTracker } from "../src/skills/nudge.ts";
-import { loadUsage, recordUse } from "../src/skills/usage.ts";
+import { loadUsage, recordUse, usageDirKey } from "../src/skills/usage.ts";
 import {
 	createSkill,
 	deleteSkill,
@@ -79,6 +81,8 @@ import {
 	SKILL_MD,
 	validateTarget,
 } from "../src/skills/write.ts";
+
+const HINT_TYPE = "skill-hint";
 
 const RULES_BLOCK = `
 ## Skills
@@ -130,7 +134,17 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		tracker = createNudgeTracker(settings.skills.nudgeInterval);
 		catalog = undefined;
 		hintIndex = undefined;
+		// Reload / resume replays the same branch: keep what it already hinted.
 		hinted = new Set();
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (
+				entry.type === "custom_message" &&
+				entry.customType === HINT_TYPE &&
+				typeof entry.content === "string"
+			) {
+				for (const name of hintedNames(entry.content)) hinted.add(name);
+			}
+		}
 		activity = createActivityLog();
 		prompts = createPromptHistory();
 		const droid = await loadDroidRenderers();
@@ -153,14 +167,19 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("tool_result", (event) => {
+	pi.on("tool_result", (event, ctx) => {
 		if (event.type !== "tool_result") return;
 		const pending = pendingReads.get(event.toolCallId);
 		pendingReads.delete(event.toolCallId);
 		if (pending && !event.isError) {
 			// Usage counts a skill once per session — re-reads add no evidence.
 			if (layerEnabled && !seen.has(pending)) {
-				recordUse(usageFile, basename(dirname(pending)), Date.now());
+				recordUse(
+					usageFile,
+					basename(dirname(pending)),
+					Date.now(),
+					usageDirKey(ctx.cwd),
+				);
 			}
 			seen.mark(pending);
 		}
@@ -170,13 +189,19 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	// Text of the last prompt another extension sent; the hint gate is stricter for it.
+	let extensionPrompt: string | undefined;
+	pi.on("input", (event) => {
+		extensionPrompt = event.source === "extension" ? event.text : undefined;
+	});
+
 	// ONE handler: tier-1 catalog + rules block + tier-2 hint, single return.
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!layerEnabled) return undefined; // kill-switch: passthrough native
 		let systemPrompt = event.systemPrompt;
 		if (settings.skills.index !== "native") {
 			if (catalog === undefined) {
-				const usage = loadUsage(usageFile, Date.now());
+				const usage = loadUsage(usageFile, Date.now(), usageDirKey(ctx.cwd));
 				if (usage.warning) {
 					ctx.ui.notify(
 						`pi-utils skill-write: skill usage file ignored — ${usage.warning}`,
@@ -215,11 +240,12 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 				prompts.terms(prompt),
 				activity.tokens(ctx.cwd),
 				exclude,
+				prompt === extensionPrompt ? EXTENSION_MIN_KEY_TERMS : 1,
 			);
 			if (hits.length > 0) {
 				for (const hit of hits) hinted.add(hit.name);
 				message = {
-					customType: "skill-hint",
+					customType: HINT_TYPE,
 					content: formatHint(hits),
 					display: false,
 				};
@@ -341,6 +367,9 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 			);
 			if (!result.ok)
 				return fail(result.error, { rolledBack: result.rolledBack });
+			// The agent wrote this content itself — a follow-up patch/delete
+			// (e.g. the merge advice below) needs no re-read.
+			seen.mark(result.path);
 			return {
 				content: [
 					{
@@ -366,7 +395,7 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		if (!located.ok) return fail(located.error);
 		const { dir, skillMd } = located;
 		// Read-before-write guard: existing skills must be read this session.
-		if (!seen.has(resolve(skillMd))) {
+		if (!seen.has(skillMd)) {
 			return fail(
 				`Read the skill first: read(${skillMd}) — writes must be based on current content.`,
 				{ guard: "read-before-write" },
@@ -413,7 +442,7 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 		});
 		if (!result.ok)
 			return fail(result.error, { rolledBack: result.rolledBack });
-		seen.rename(resolve(skillMd), resolve(result.path));
+		seen.rename(skillMd, result.path);
 		return {
 			content: [
 				{ type: "text", text: `skill moved: ${skillMd} → ${result.path}` },

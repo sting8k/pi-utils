@@ -8,7 +8,8 @@
  *
  * Fields: skill name ×3, tags ×2, description ×1. IDF down-weights words every
  * description shares ("use when"), so no stopword list is needed. A hint needs
- * a score floor — see HINT_MIN_SCORE for the calibration.
+ * a prompt word in the skill's name or tags, plus a score floor — see
+ * HINT_MIN_SCORE for the calibration.
  *
  * Pure module: no pi imports, no fs access.
  */
@@ -26,7 +27,21 @@ export const HINT_DESC_MAX = 120;
  * the best score so one strong match is not padded with weak ones.
  */
 export const HINT_MIN_SCORE = 7;
+/*
+ * Name/tag gate: a hint needs a prompt word in the skill's name or tags.
+ * Description-only matches were read far less often than name/tag matches,
+ * and a description written in the user's own language matched almost every
+ * prompt in that language on common words, since those words are rare in
+ * the (mostly English) skill corpus and so score high on IDF.
+ */
 const HINT_TAIL_RATIO = 0.5;
+/**
+ * Prompts sent by another extension (`pi.sendUserMessage`: agent mail, briefs)
+ * need two distinct prompt words in a skill's name/tags. They are long and
+ * full of generic words ("check", "test", "agent") that sit in many names,
+ * so one shared word hinted skills the agent almost never read.
+ */
+export const EXTENSION_MIN_KEY_TERMS = 2;
 /**
  * Session signals (cwd, touched paths, tool / command names) only boost a
  * skill the prompt already matched — never qualify one alone. Otherwise a
@@ -91,6 +106,8 @@ interface Doc {
 	/** term → field-weighted frequency */
 	tf: Map<string, number>;
 	len: number;
+	/** Terms of the name + tags — a hint needs one of them in the prompt. */
+	key: Set<string>;
 }
 
 export interface HintIndex {
@@ -112,9 +129,10 @@ export function buildHintIndex(skills: VisibleSkill[]): HintIndex {
 		};
 		add(skill.name, FIELD_WEIGHT.name);
 		add(skill.tags.join(" "), FIELD_WEIGHT.tags);
+		const key = new Set(tf.keys());
 		add(skill.description, FIELD_WEIGHT.desc);
 		for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
-		return { skill, tf, len };
+		return { skill, tf, len, key };
 	});
 	const avgLen = docs.reduce((n, d) => n + d.len, 0) / Math.max(1, docs.length);
 	return { docs, df, avgLen };
@@ -122,21 +140,31 @@ export function buildHintIndex(skills: VisibleSkill[]): HintIndex {
 
 /**
  * Skills above the score floor, best first, at most HINT_MAX, minus `exclude`
- * (by name). Only `prompt` terms qualify a skill; `context` terms add
- * CONTEXT_WEIGHT of their score to skills the prompt already matched.
+ * (by name). Only `prompt` terms qualify a skill — and `minKeyTerms` of them
+ * must be in its name or tags; `context` terms add CONTEXT_WEIGHT of their
+ * score to skills the prompt already matched.
  */
 export function rankHints(
 	index: HintIndex,
 	prompt: Set<string>,
 	context: Set<string>,
 	exclude: Set<string>,
+	minKeyTerms = 1,
 ): VisibleSkill[] {
 	const boost = new Map<string, number>();
 	const ctxOnly = new Set([...context].filter((t) => !prompt.has(t)));
 	for (const s of scoreAll(index, ctxOnly, exclude)) {
 		boost.set(s.skill.name, s.score);
 	}
+	const keyed = new Set(
+		index.docs
+			.filter(
+				(d) => [...d.key].filter((t) => prompt.has(t)).length >= minKeyTerms,
+			)
+			.map((d) => d.skill.name),
+	);
 	const scored = scoreAll(index, prompt, exclude)
+		.filter((s) => keyed.has(s.skill.name))
 		.map((s) => ({
 			skill: s.skill,
 			score: s.score + CONTEXT_WEIGHT * (boost.get(s.skill.name) ?? 0),
@@ -268,6 +296,17 @@ export function createPromptHistory(): PromptHistory {
 			return out;
 		},
 	};
+}
+
+/**
+ * Skill names in a hint body written by formatHint (`- <dir>/<name>/SKILL.md — …`).
+ * Lets a reloaded / resumed session rebuild what it already hinted from its
+ * own entries instead of hinting the same skills again.
+ */
+export function hintedNames(body: string): string[] {
+	return [...body.matchAll(/^- \S*\/([^/\s]+)\/SKILL\.md — /gm)].map(
+		(m) => m[1] as string,
+	);
 }
 
 /** Hint message body — compact: one line per skill, `~`-abbreviated path. */

@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -184,6 +185,42 @@ describe("write ops (snapshot → write → verify)", () => {
 		expect(miss.ok).toBe(false);
 		if (!miss.ok) expect(miss.error).toMatch(/not found/);
 		expect(readFileSync(path, "utf8")).toBe(before);
+	});
+
+	test('patch: an unquoted description with ": " is refused, file untouched; quoted passes; broken file may be fixed', () => {
+		const path = join(root, "cat-a", "alpha", SKILL_MD);
+		const before = readFileSync(path, "utf8");
+		const line = before.split("\n").find((l) => l.startsWith("description:"));
+		if (!line) throw new Error("fixture has no description line");
+		const broken = patchSkill(
+			path,
+			line,
+			"description: Use when a proxy strips cookies: check the raw request",
+		);
+		expect(broken.ok).toBe(false);
+		if (!broken.ok) {
+			expect(broken.error).toMatch(/would break/);
+			expect(broken.error).toMatch(/double-quoted/);
+		}
+		expect(readFileSync(path, "utf8")).toBe(before);
+
+		const quoted = patchSkill(
+			path,
+			line,
+			'description: "Use when a proxy strips cookies: check the raw request"',
+		);
+		expect(quoted.ok).toBe(true);
+		expect(parseSkillFile(readFileSync(path, "utf8")).ok).toBe(true);
+
+		// A file that is already broken can still be patched (to repair it).
+		const fixed = readFileSync(path, "utf8");
+		writeFileSync(
+			path,
+			fixed.replace(/^description: .*$/m, "description: a: b"),
+		);
+		const repair = patchSkill(path, "description: a: b", 'description: "a: b"');
+		expect(repair.ok).toBe(true);
+		writeFileSync(path, before);
 	});
 
 	test("delete removes the dir; failed delete rolls files back", () => {
@@ -417,6 +454,27 @@ describe("read-before-write guard data (seen-map + path resolve)", () => {
 				dirname(root),
 			),
 		).toBe(skillMd);
+	});
+
+	test("symlinked skills root (agent dir linking the shared dir): real-path and link-path reads are one key", () => {
+		const linkParent = mkdtempSync(join(tmpdir(), "pi-utils-skills-link-"));
+		try {
+			const link = join(linkParent, "skills");
+			symlinkSync(root, link);
+			const viaLink = join(link, "cat-a", "alpha", SKILL_MD);
+			const viaReal = join(root, "cat-a", "alpha", SKILL_MD);
+			// The agent dir's root is the link; the agent reads the real path.
+			expect(resolveSkillMdPath(viaReal, link, "/x")).toBe(viaReal);
+			expect(resolveSkillMdPath(viaLink, root, "/x")).toBe(viaLink);
+			const seen = createSeenMap();
+			seen.mark(viaReal);
+			expect(seen.has(viaLink)).toBe(true);
+			// A move's source no longer exists: rename still finds its key.
+			seen.rename(viaLink, join(link, "cat-b", "gone-yet", SKILL_MD));
+			expect(seen.has(join(root, "cat-b", "gone-yet", SKILL_MD))).toBe(true);
+		} finally {
+			rmSync(linkParent, { recursive: true, force: true });
+		}
 	});
 
 	test("requires checker caches PATH hits/misses", () => {
