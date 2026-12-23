@@ -20,7 +20,6 @@
  * KNOWN_TOOLS for disabledTools). No pi imports below the extension layer.
  */
 
-import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
 	type ExtensionAPI,
@@ -41,10 +40,7 @@ import {
 	droidToolRender,
 	skillWriteRenderers,
 } from "../src/render/tool-renderers.ts";
-import {
-	DESCRIPTION_SOFT_LIMIT,
-	parseSkillFile,
-} from "../src/skills/frontmatter.ts";
+import { parseSkillFile } from "../src/skills/frontmatter.ts";
 import {
 	createRequiresChecker,
 	createSeenMap,
@@ -59,17 +55,22 @@ import {
 	type HintIndex,
 	hintedNames,
 	nearestSkills,
+	promptTerms,
 	rankHints,
 } from "../src/skills/hint.ts";
 import {
 	replaceSkillsBlock,
-	rootOf,
 	type SkillMeta,
 	transformSkillsIndex,
 	type VisibleSkill,
 } from "../src/skills/index-transform.ts";
 import { createNudgeTracker } from "../src/skills/nudge.ts";
-import { loadUsage, recordUse, usageDirKey } from "../src/skills/usage.ts";
+import {
+	forgetSkill,
+	loadUsage,
+	recordUse,
+	usageDirKey,
+} from "../src/skills/usage.ts";
 import {
 	createSkill,
 	deleteSkill,
@@ -78,7 +79,6 @@ import {
 	moveSkill,
 	patchSkill,
 	resolveSkillMdPath,
-	SKILL_MD,
 	validateTarget,
 } from "../src/skills/write.ts";
 
@@ -235,12 +235,13 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 			hintIndex ??= buildHintIndex(catalog.visible);
 			const exclude = new Set(hinted);
 			for (const path of seen.paths()) exclude.add(basename(dirname(path)));
+			const fromExtension = prompt === extensionPrompt;
 			const hits = rankHints(
 				hintIndex,
-				prompts.terms(prompt),
+				fromExtension ? prompts.terms(prompt) : promptTerms(prompt),
 				activity.tokens(ctx.cwd),
 				exclude,
-				prompt === extensionPrompt ? EXTENSION_MIN_KEY_TERMS : 1,
+				fromExtension ? EXTENSION_MIN_KEY_TERMS : 1,
 			);
 			if (hits.length > 0) {
 				for (const hit of hits) hinted.add(hit.name);
@@ -268,7 +269,8 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 			promptSnippet:
 				"Create/patch/delete/move learned-procedure skills under ~/.pi/agent/skills/ (read-before-write guarded)",
 			promptGuidelines: [
-				'Create needs the full SKILL.md text (frontmatter with name + "Use when …" description, then rules with why).',
+				'Create needs the full SKILL.md text: frontmatter with name (same as the skill name) + a description that puts the "Use when …" trigger first, then rules with why.',
+				"Optional frontmatter: platforms/requires/dirs limit where a skill shows; tags help the per-turn hint find it.",
 				"Patch/delete/move require a prior read() of that SKILL.md this session — quotes from bash cat do not count.",
 				"After a hard task or a user correction, save the lesson as a skill with a class-level name.",
 			],
@@ -320,16 +322,13 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 				),
 			}),
 			...droidToolRender(droid, skillWriteRenderers),
-			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-				return runOp(params, ctx.cwd);
+			async execute(_toolCallId, params) {
+				return runOp(params);
 			},
 		});
 	}
 
-	function runOp(
-		params: Record<string, unknown>,
-		cwd: string,
-	): {
+	function runOp(params: Record<string, unknown>): {
 		content: Array<{ type: "text"; text: string }>;
 		details: Record<string, unknown>;
 		isError?: boolean;
@@ -374,10 +373,10 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 				content: [
 					{
 						type: "text",
-						text: buildCreateText(result.path, content, skillsRoot, cwd),
+						text: buildCreateText(result.path, content, skillsRoot),
 					},
 				],
-				details: { action, name, path: result.path, warnings: result.warnings },
+				details: { action, name, path: result.path },
 			};
 		}
 
@@ -428,8 +427,15 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 			const result = deleteSkill(dir);
 			if (!result.ok)
 				return fail(result.error, { rolledBack: result.rolledBack });
+			// The skill is gone either way: a failed usage write is a note, not an error.
+			const usageError = forgetSkill(usageFile, name);
+			const note = usageError
+				? `\nnote: its usage entry could not be removed (${usageError}); it fades out on its own`
+				: "";
 			return {
-				content: [{ type: "text", text: `skill deleted: ${result.path}` }],
+				content: [
+					{ type: "text", text: `skill deleted: ${result.path}${note}` },
+				],
 				details: { action, name, path: result.path },
 			};
 		}
@@ -458,17 +464,11 @@ export default function skillWriteExtension(pi: ExtensionAPI) {
 	registerTool(null);
 }
 
-/**
- * create response: path + advisory warnings + rendered index preview + tip.
- * The preview renders in the CURRENT emit format (spec e9150d8): group
- * header `# <root>` + name/description line, `location=` only on a
- * same-name collision across roots — the preview must never lie.
- */
+/** create response: path + the nearest existing skills. */
 function buildCreateText(
 	path: string,
 	content: string,
 	skillsRoot: string,
-	cwd: string,
 ): string {
 	const lines = [`skill created: ${path}`];
 	const parsed = parseSkillFile(content);
@@ -477,32 +477,6 @@ function buildCreateText(
 			typeof parsed.frontmatter.description === "string"
 				? parsed.frontmatter.description
 				: "";
-		if (description.length > DESCRIPTION_SOFT_LIMIT) {
-			lines.push(
-				`warning: description is ${description.length} chars — the smart index cuts it at ${DESCRIPTION_SOFT_LIMIT} (native mode renders it in full). Put the trigger first.`,
-			);
-			const name =
-				typeof parsed.frontmatter.name === "string"
-					? parsed.frontmatter.name
-					: "";
-			const root = rootOf(path, scanRoots(skillsRoot, cwd));
-			const collision = scanRoots(skillsRoot, cwd).some(
-				(root2) => root2 !== root && existsSync(join(root2, name, SKILL_MD)),
-			);
-			const locationAttr = collision ? ` location="${path}"` : "";
-			lines.push("Rendered index line (index_preview):");
-			lines.push(`# ${root}`);
-			lines.push(
-				`  <skill name="${name}"${locationAttr}>${description}</skill>`,
-			);
-		}
-		const recommended = ["platforms", "requires", "dirs", "tags"];
-		const present = recommended.some((key) => key in parsed.frontmatter);
-		if (!present) {
-			lines.push(
-				"tip: platforms/requires/dirs frontmatter limit where the skill shows; tags help the per-turn hint find it.",
-			);
-		}
 		const name =
 			typeof parsed.frontmatter.name === "string"
 				? parsed.frontmatter.name

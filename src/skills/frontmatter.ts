@@ -17,8 +17,7 @@ export const SKILL_NAME_MAX = 64;
 
 /**
  * Description length the smart index keeps (core group, small sets) — longer
- * ones are cut there, so create carries an ADVISORY warning above it. Native
- * index mode renders descriptions in full.
+ * ones are cut there. Native index mode renders descriptions in full.
  */
 export const DESCRIPTION_SOFT_LIMIT = 100;
 
@@ -108,21 +107,18 @@ export function parseFrontmatterLenient(
 export interface CreateValidation {
 	/** Hard errors — create must not proceed. */
 	errors: string[];
-	/** Advisory notes — surfaced in the response, never blocking. */
-	warnings: string[];
 	frontmatter: Record<string, unknown> | null;
 }
 
-/** Validate a `create` payload (create only — patch/delete skip this). */
+/** Validate a `create` payload (create only — patch checks parse + name, delete nothing). */
 export function validateCreate(
 	content: string,
 	category?: string,
 ): CreateValidation {
 	const errors: string[] = [];
-	const warnings: string[] = [];
 	const parsed = parseSkillFile(content);
 	if (!parsed.ok) {
-		return { errors: [parsed.error], warnings, frontmatter: null };
+		return { errors: [parsed.error], frontmatter: null };
 	}
 	const fm = parsed.frontmatter;
 
@@ -140,10 +136,6 @@ export function validateCreate(
 		errors.push(
 			'frontmatter needs a "description:" field — use "Use when <trigger>"',
 		);
-	} else if (description.length > DESCRIPTION_SOFT_LIMIT) {
-		warnings.push(
-			`description is ${description.length} chars — the smart index cuts it at ${DESCRIPTION_SOFT_LIMIT} (native mode renders it in full); put the trigger first`,
-		);
 	}
 
 	if (category !== undefined) {
@@ -158,5 +150,5 @@ export function validateCreate(
 		}
 	}
 
-	return { errors, warnings, frontmatter: fm };
+	return { errors, frontmatter: fm };
 }

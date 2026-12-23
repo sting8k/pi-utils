@@ -98,7 +98,12 @@ needs, best-effort.
   (re-reads add nothing). Corrupt/unreadable → warning toast, empty
   usage; the next use rewrites a fresh file. Cold start → no `core`
   group (no padding with arbitrary skills). Read-merge-write + atomic
-  rename; concurrent sessions can lose at most one tick.
+  rename; concurrent sessions can lose at most one tick. `skill_write`
+  `delete` removes the skill's entries (global and per directory); if
+  that write fails the delete still succeeds and the reply says so. A
+  session recording a read at the same instant can write the entry
+  back; it is harmless (the catalog lists only skills that exist) and
+  decays.
 - **Catalog** layout: `# core (most used)` entries carry
   `category="…"`; `# categories in <root> — file =
   <category>/<name>/SKILL.md` then one `<category>` line each (all
@@ -110,8 +115,10 @@ needs, best-effort.
 - **Hint**: BM25F-lite, fields name×3 / tags×2 / description×1, k1 1.2,
   b 0.75, tiny suffix stemmer + English stopword list (kebab names
   contain "is/for/in"). Only PROMPT terms qualify a skill: markup tags
-  (with attributes) are stripped and terms seen in 2+ earlier prompts of
-  the session are dropped (mail envelopes / templates). Session signals —
+  (with attributes) are stripped. In a prompt sent by an extension, terms
+  seen in 2+ earlier extension prompts of the session are dropped (mail
+  envelopes / templates); a typed prompt keeps every term and does not
+  feed that history. Session signals —
   cwd's last 2 segments, last 12 touched paths (dir+file name),
   non-builtin tool names and bash command heads — only add 0.3× their
   score to skills the prompt already matched (a repo named like a skill

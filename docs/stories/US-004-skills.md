@@ -109,7 +109,7 @@ atomic multi-file if ever needed).
   Exists → error naming `patch`. Parent dirs auto-created.
 - `patch`: `old_string`→`new_string` on SKILL.md — same fuzzy-match
   semantics as our `patch` tool; `replace_all` optional.
-- `delete`: remove the skill dir.
+- `delete`: remove the skill dir, then its usage entries (US-005).
 - every mutation: snapshot → write → verify; failure restores
   (reuse US-003 snapshot discipline).
 
@@ -128,26 +128,20 @@ current content."
 same strictness as hermes (transcript quotes don't count); the
 error message names the way out.
 
-### Frontmatter validation (minimal — create only)
+### Frontmatter validation (minimal)
 
 - content non-empty; starts with `---`; frontmatter closes; YAML
   parses to a mapping; body non-empty
 - `name` + `description` present; `name` `^[a-z0-9][a-z0-9_-]*$`,
-  ≤64 chars
+  ≤64 chars, equal to the skill's directory name
 - `category`: single dir name, same regex, no `/` `\`
-- `description` >100 chars (`DESCRIPTION_SOFT_LIMIT` = the smart
-  index's `CORE_DESC_MAX` cut) → **advisory warning** (not rejection):
-  response includes `warning` + `index_preview` showing the exact
-  rendered index line. (Smart mode cuts the tail; native renders full
-  descs — keep it advisory.) Was 60 until 2026-10-28: a number taken
-  from hermes' index cut, not ours; 192/270 learned skills exceeded it.
+- `description` has no length check; the smart index cuts it at 100
+  chars (`DESCRIPTION_SOFT_LIMIT`), so the tool guidelines ask for the
+  "Use when …" trigger first.
 - unknown fields pass through (native flags like
   `disable-model-invocation` untouched)
-- `platforms` / `requires` / `dirs` / `tags` are
-  tolerated-but-recommended: `create` response nudges including them
-  (one line) — v2 filtering via `before_agent_start` can consume the
-  data on day one, no backfill. (`related` dropped from the nudge
-  2026-10-28: nothing reads it.)
+- `platforms` / `requires` / `dirs` / `tags` are optional; one line in
+  the tool guidelines names them.
 - `create` response lists the 3 nearest existing skills (hint
   ranker over name + tags + description, read fresh from disk so
   skills other sessions just wrote count). Advisory, never a gate: on
@@ -155,8 +149,12 @@ error message names the way out.
   scores (0.40–0.59 of self-score) overlap with non-duplicate siblings
   (go/node kill-tree 0.69, docx/pptx 0.57) — no threshold separates
   them, so the agent decides.
-- `patch`/`delete`: frontmatter checks skipped — existing skills
-  stay maintainable; every rejection names the fix.
+- `patch`: refused when the result breaks a file that parsed, or when
+  the result's `name` is not the directory name. The result is what
+  counts: a patch that corrects a wrong name works, and any other patch
+  on such a file is refused until the name is right. A file that does
+  not parse can still be patched. `delete` checks no frontmatter. Every
+  rejection names the fix.
 
 ### Prompt rules block
 
@@ -300,8 +298,8 @@ defaults).
 
 - create → file at `~/.pi/agent/skills/<name>/SKILL.md`; next-turn
   prompt index lists it (via smart transform of native's render)
-- create with long desc → succeeds, response carries warning +
-  `index_preview`
+- create with a `name` other than the directory → rejected; same for a
+  patch result
 - create next to a similar skill → response lists it under "Similar
   existing skills", never the new skill itself
 - patch on unviewed existing skill → read-before-write error; after

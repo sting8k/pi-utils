@@ -50,7 +50,7 @@ export const EXTENSION_MIN_KEY_TERMS = 2;
  * qualifier"); measured on a real set: noise on no-hint prompts 6/7 → 2/7.
  */
 const CONTEXT_WEIGHT = 0.3;
-/** A term in this many earlier prompts of the session is framing (mail envelopes, templates), not topic. */
+/** A term in this many earlier extension-sent prompts of the session is framing (mail envelopes, templates), not topic. */
 const REPEAT_LIMIT = 2;
 
 const FIELD_WEIGHT = { name: 3, tags: 2, desc: 1 } as const;
@@ -270,13 +270,22 @@ export function createActivityLog(): ActivityLog {
 	};
 }
 
+/** Terms of `prompt`: capped in length; tags and their attributes (`<message from="… lead …">`) are framing, not topic. */
+export function promptTerms(prompt: string): Set<string> {
+	return new Set(
+		tokenize(prompt.slice(0, PROMPT_CHARS).replace(/<\/?[A-Za-z][^>]*>/g, " ")),
+	);
+}
+
 /**
- * Per-session prompt history: terms seen in REPEAT_LIMIT+ earlier prompts
- * are dropped from the query (envelope / template words such as a mail
- * wrapper's "reply … send"), so only what this prompt adds is scored.
+ * Per-session history of extension-sent prompts: terms seen in REPEAT_LIMIT+
+ * earlier ones are dropped from the query (envelope / template words such as a
+ * mail wrapper's "reply … send"), so only what this prompt adds is scored.
+ * Typed prompts stay out of it both ways: a word a person repeats is their
+ * topic, never framing.
  */
 export interface PromptHistory {
-	/** Topical terms of `prompt`: markup tags stripped, repeated framing dropped; then records it. */
+	/** promptTerms with repeated framing dropped; then records the prompt. */
 	terms(prompt: string): Set<string>;
 }
 
@@ -284,11 +293,7 @@ export function createPromptHistory(): PromptHistory {
 	const seen = new Map<string, number>();
 	return {
 		terms(prompt) {
-			// Tags and their attributes are framing (`<message from="… lead …">`), not topic.
-			const text = prompt
-				.slice(0, PROMPT_CHARS)
-				.replace(/<\/?[A-Za-z][^>]*>/g, " ");
-			const all = new Set(tokenize(text));
+			const all = promptTerms(prompt);
 			const out = new Set(
 				[...all].filter((t) => (seen.get(t) ?? 0) < REPEAT_LIMIT),
 			);

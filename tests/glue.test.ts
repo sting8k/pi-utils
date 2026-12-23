@@ -8,10 +8,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -742,6 +744,69 @@ describe("skill_write glue (US-004)", () => {
 		expect(reloaded.message).toBeUndefined();
 	});
 
+	test("hint: words repeated across extension prompts are framing; typed prompts neither lose words nor feed that filter", async () => {
+		enableSkillWrite();
+		const names = [
+			"zebra-falcon",
+			"quokka-llama-ibis-tapir-lemur-otter",
+			"walrus-gecko-heron-bison-moose-panda",
+			...Array.from({ length: 20 }, (_, i) => `filler-${i}`),
+		];
+		const native = `<available_skills>\n${names
+			.map(
+				(name) =>
+					`  <skill>\n    <name>${name}</name>\n    <description>Use when it applies</description>\n    <location>${join(agentDir, "skills", "hintcat", name, "SKILL.md")}</location>\n  </skill>`,
+			)
+			.join("\n")}\n</available_skills>`;
+		// Twice in passing (another skill far outranks it), then as the topic.
+		const passing = [
+			"quokka llama ibis tapir lemur otter, zebra falcon",
+			"walrus gecko heron bison moose panda, zebra falcon",
+		];
+		const topic = "zebra falcon";
+		type Out = { message?: { content: string } };
+		const hints = async (turns: Array<[source: string, prompt: string]>) => {
+			const { api, captured } = fakePi();
+			(await import("../extensions/skill-write.ts")).default(api);
+			await startSession(captured, fakeCtx(root));
+			const out: boolean[] = [];
+			for (const [source, prompt] of turns) {
+				await captured.handlers.get("input")?.[0]?.(
+					{ type: "input", text: prompt, source },
+					fakeCtx(root),
+				);
+				const result = (await captured.handlers.get(
+					"before_agent_start",
+				)?.[0]?.(
+					{ type: "before_agent_start", prompt, systemPrompt: native },
+					fakeCtx(root),
+				)) as Out;
+				out.push(result.message?.content.includes("zebra-falcon") ?? false);
+			}
+			return out;
+		};
+		const session = (early: string, last: string) =>
+			hints([
+				...passing.map((p): [string, string] => [early, p]),
+				[last, topic],
+			]);
+		expect(await session("interactive", "interactive")).toEqual([
+			false,
+			false,
+			true,
+		]);
+		expect(await session("extension", "extension")).toEqual([
+			false,
+			false,
+			false,
+		]);
+		expect(await session("interactive", "extension")).toEqual([
+			false,
+			false,
+			true,
+		]);
+	});
+
 	test("guard: own create needs no re-read; next session refuses before read, allows after (via handler wiring)", async () => {
 		enableSkillWrite();
 		const { api, captured } = fakePi();
@@ -853,6 +918,22 @@ describe("skill_write glue (US-004)", () => {
 		expect(patched.content[0]?.text).toContain("skill patched:");
 		expect(readFileSync(skillMd, "utf8")).toContain("why, now.");
 
+		// Delete also clears the skill's usage, through a link to a shared file.
+		const usageFile = join(agentDir, "pi-utils-skill-usage.json");
+		const shared = join(root, "shared-usage.json");
+		const entry = { score: 1, ts: Date.now() };
+		writeFileSync(
+			shared,
+			JSON.stringify({
+				skills: { "guard-skill": entry, other: entry },
+				dirs: {
+					"/w/only": { "guard-skill": entry },
+					"/w/both": { "guard-skill": entry, other: entry },
+				},
+			}),
+		);
+		rmSync(usageFile);
+		symlinkSync(shared, usageFile);
 		const deleted = (await skillWrite.execute(
 			"d1",
 			{ name: "guard-skill", action: "delete" },
@@ -862,80 +943,15 @@ describe("skill_write glue (US-004)", () => {
 		)) as { content: Array<{ type: string; text: string }>; isError?: boolean };
 		expect(deleted.isError).toBeUndefined();
 		expect(deleted.content[0]?.text).toContain("skill deleted");
+		const linked = lstatSync(usageFile).isSymbolicLink();
+		rmSync(usageFile);
+		expect(linked).toBe(true);
+		expect(JSON.parse(readFileSync(shared, "utf8"))).toEqual({
+			skills: { other: entry },
+			dirs: { "/w/both": { other: entry } },
+		});
 	});
 
-	test("index_preview renders the current emit format (spec e9150d8)", async () => {
-		enableSkillWrite();
-		const { api, captured } = fakePi();
-		const mod = await import("../extensions/skill-write.ts");
-		mod.default(api);
-		await startSession(captured, fakeCtx(root));
-		const skillWrite = captured.tools.find((t) => t.name === "skill_write");
-		if (!skillWrite) throw new Error("skill_write missing");
-		const longDesc = `Use when ${"z".repeat(100)}`;
-		const content = `---\nname: preview-skill\ndescription: ${longDesc}\n---\n\nbody\n`;
-
-		// No collision: group header + bare entry, no location attr.
-		const created = (await skillWrite.execute(
-			"pv1",
-			{
-				name: "preview-skill",
-				action: "create",
-				category: "glue-cat",
-				new_category: true,
-				content,
-			},
-			undefined,
-			undefined,
-			fakeCtx(root),
-		)) as { content: Array<{ type: string; text: string }> };
-		const preview = created.content[0]?.text ?? "";
-		expect(preview).toContain(`# ${join(agentDir, "skills")}`);
-		expect(preview).toContain(
-			`<skill name="preview-skill">${longDesc}</skill>`,
-		);
-		expect(preview).not.toContain("location=");
-
-		// Same-root dup → error naming patch (unchanged behavior).
-		const dup = (await skillWrite.execute(
-			"pv2",
-			{
-				name: "preview-skill",
-				action: "create",
-				category: "glue-cat",
-				new_category: true,
-				content,
-			},
-			undefined,
-			undefined,
-			fakeCtx(root),
-		)) as { isError?: boolean };
-		expect(dup.isError).toBe(true);
-
-		// Collision: same name already under the project root → the preview
-		// line carries location= (two roots hold one name).
-		mkdirSync(join(root, ".pi", "skills", "twin-skill"), { recursive: true });
-		writeFileSync(
-			join(root, ".pi", "skills", "twin-skill", "SKILL.md"),
-			content,
-		);
-		const withTwin = (await skillWrite.execute(
-			"pv3",
-			{
-				name: "twin-skill",
-				action: "create",
-				category: "glue-cat",
-				content: `---\nname: twin-skill\ndescription: ${longDesc}\n---\n\nbody\n`,
-			},
-			undefined,
-			undefined,
-			fakeCtx(root),
-		)) as { content: Array<{ type: string; text: string }>; isError?: boolean };
-		expect(withTwin.isError).toBeUndefined();
-		expect(withTwin.content[0]?.text).toContain(
-			`location="${join(agentDir, "skills", "glue-cat", "twin-skill", "SKILL.md")}"`,
-		);
-	});
 	test("create lists the nearest existing skills, never itself", async () => {
 		enableSkillWrite();
 		const { api, captured } = fakePi();

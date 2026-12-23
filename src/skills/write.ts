@@ -23,7 +23,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 import { snapshotPaths } from "../edit/snapshot.ts";
 import {
@@ -258,6 +265,16 @@ function restoreSnapshot(
 	return failed;
 }
 
+/** Skills are listed by frontmatter name but found by directory: the two must be equal. */
+function nameMismatch(
+	frontmatter: Record<string, unknown> | null,
+	dirName: string,
+): string | null {
+	const found = frontmatter?.name;
+	if (found === dirName) return null;
+	return `frontmatter name ${JSON.stringify(found) ?? "(missing)"} must equal the skill's directory name — use "name: ${dirName}"`;
+}
+
 /** create: `<skillsRoot>/<category>/<name>/SKILL.md`. Exists anywhere → error naming patch. */
 export function createSkill(target: SkillTarget, content: string): OpResult {
 	const targetError = validateTarget(target) ?? checkCategory(target);
@@ -271,6 +288,8 @@ export function createSkill(target: SkillTarget, content: string): OpResult {
 			rolledBack: false,
 		};
 	}
+	const mismatch = nameMismatch(validation.frontmatter, target.name);
+	if (mismatch) return { ok: false, error: mismatch, rolledBack: false };
 
 	const dir = skillDir(target);
 	const path = join(dir, SKILL_MD);
@@ -294,7 +313,7 @@ export function createSkill(target: SkillTarget, content: string): OpResult {
 		if (!readBack.equals(Buffer.from(content, "utf8"))) {
 			throw new Error("read-back mismatch");
 		}
-		return { ok: true, path, warnings: validation.warnings };
+		return { ok: true, path, warnings: [] };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		const failed = restoreSnapshot(snapshot.entries);
@@ -410,6 +429,17 @@ export function patchSkill(
 		return {
 			ok: false,
 			error: `patch would break the SKILL.md — nothing written: ${after.error}`,
+			rolledBack: false,
+		};
+	}
+	// Judged on the result, so a patch that corrects a wrong name goes through.
+	const mismatch = after.ok
+		? nameMismatch(after.frontmatter, basename(dirname(skillMdPath)))
+		: null;
+	if (mismatch) {
+		return {
+			ok: false,
+			error: `nothing written: ${mismatch}`,
 			rolledBack: false,
 		};
 	}

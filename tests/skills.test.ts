@@ -77,18 +77,11 @@ describe("frontmatter parser (US-004)", () => {
 		expect(parseFrontmatterLenient(GOOD_SKILL("ok"))?.name).toBe("ok");
 	});
 
-	test("validateCreate: hard errors vs advisory warning", () => {
+	test("validateCreate: hard errors", () => {
 		const bad = validateCreate(GOOD_SKILL("Bad Name"));
 		expect(bad.errors).toHaveLength(1);
 		expect(bad.errors[0]).toMatch(/\^\[a-z0-9\]/);
 		expect(bad.errors[0]).toMatch(/≤64 chars|≤64/);
-
-		const long = validateCreate(
-			GOOD_SKILL("long-desc", `Use when ${"x".repeat(100)}`),
-		);
-		expect(long.errors).toHaveLength(0);
-		expect(long.warnings).toHaveLength(1);
-		expect(long.warnings[0]).toMatch(/advisory|chars/);
 
 		const missingDesc = validateCreate("---\nname: ok\n---\n\nbody\n");
 		expect(missingDesc.errors[0]).toMatch(/description/);
@@ -102,7 +95,7 @@ describe("frontmatter parser (US-004)", () => {
 });
 
 describe("write ops (snapshot → write → verify)", () => {
-	test("create writes the file and reports warnings; exists → error naming patch", () => {
+	test("create writes the file; exists → error naming patch", () => {
 		const result = createSkill(
 			{
 				skillsRoot: root,
@@ -110,13 +103,12 @@ describe("write ops (snapshot → write → verify)", () => {
 				category: "cat-a",
 				newCategory: true,
 			},
-			GOOD_SKILL("alpha", `Use when ${"y".repeat(100)}`),
+			GOOD_SKILL("alpha"),
 		);
 		expect(result.ok).toBe(true);
 		if (!result.ok) return; // narrowing
 		const path = join(root, "cat-a", "alpha", SKILL_MD);
 		expect(readFileSync(path, "utf8")).toContain("name: alpha");
-		expect(result.warnings).toHaveLength(1); // long-desc advisory
 
 		const dup = createSkill(
 			{ skillsRoot: root, name: "alpha", category: "cat-a" },
@@ -176,6 +168,24 @@ describe("write ops (snapshot → write → verify)", () => {
 		const all = patchSkill(path, "Why: repeated marker", "Why: marker", true);
 		expect(all.ok).toBe(true);
 		expect(readFileSync(path, "utf8").match(/marker/g)?.length).toBe(2);
+	});
+
+	test("frontmatter name always equals the directory: create and patch refuse a mismatch, a correcting patch works", () => {
+		const target = { skillsRoot: root, name: "named", category: "cat-a" };
+		expect(createSkill(target, GOOD_SKILL("other")).ok).toBe(false);
+		expect(locateSkill(root, "named").ok).toBe(false);
+
+		const created = createSkill(target, GOOD_SKILL("named"));
+		if (!created.ok) throw new Error(created.error);
+		const { path } = created;
+		expect(patchSkill(path, "name: named", "name: other").ok).toBe(false);
+		expect(readFileSync(path, "utf8")).toBe(GOOD_SKILL("named"));
+
+		// Already wrong on disk (edited by hand): only a result with the right name lands.
+		writeFileSync(path, GOOD_SKILL("other"));
+		expect(patchSkill(path, "Rules with why.", "New rules.").ok).toBe(false);
+		expect(patchSkill(path, "name: other", "name: named").ok).toBe(true);
+		expect(readFileSync(path, "utf8")).toContain("name: named");
 	});
 
 	test("patch: missing old_string → fixable error, file untouched", () => {

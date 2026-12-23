@@ -16,7 +16,8 @@
  *
  * Corrupt / unreadable file → empty usage + a warning (never throws); the
  * next recorded use rewrites a fresh file. Writes are read-merge-write with
- * an atomic rename so two concurrent sessions lose at most one tick. The
+ * an atomic rename so two concurrent sessions lose at most one tick (or, when
+ * one of them deletes a skill, may bring its entry back until it decays). The
  * rename targets the real path: an agent dir that symlinks this file to a
  * shared one must keep the link, not get a private copy.
  *
@@ -158,6 +159,19 @@ function prune(t: Tally, now: number): boolean {
 	return Object.keys(t).length === 0;
 }
 
+/** Atomic write to the real path, so a symlinked file stays a link. */
+function save(file: string, data: UsageFile): void {
+	let target = file;
+	try {
+		target = realpathSync(file);
+	} catch {
+		// not created yet
+	}
+	const tmp = `${target}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(data)}\n`);
+	renameSync(tmp, target);
+}
+
 /** Record one use of `name` (globally and under `cwd`). Best-effort: a failed write must never break a read. */
 export function recordUse(
 	file: string,
@@ -176,16 +190,35 @@ export function recordUse(
 		for (const [dir, t] of Object.entries(data.dirs)) {
 			if (prune(t, now)) delete data.dirs[dir];
 		}
-		let target = file;
-		try {
-			target = realpathSync(file);
-		} catch {
-			// not created yet
-		}
-		const tmp = `${target}.${process.pid}.tmp`;
-		writeFileSync(tmp, `${JSON.stringify(data)}\n`);
-		renameSync(tmp, target);
+		save(file, data);
 	} catch {
 		// usage is advisory
+	}
+}
+
+/**
+ * Drop every entry of a deleted skill (global and per directory). Returns the
+ * error message when the file could not be read or written, else null.
+ */
+export function forgetSkill(file: string, name: string): string | null {
+	const { data, warning } = readFile(file);
+	if (warning) return warning; // never replace a file we could not read
+	let found = false;
+	const drop = (t: Tally) => {
+		if (!Object.hasOwn(t, name)) return;
+		delete t[name];
+		found = true;
+	};
+	drop(data.skills);
+	for (const [dir, t] of Object.entries(data.dirs)) {
+		drop(t);
+		if (Object.keys(t).length === 0) delete data.dirs[dir];
+	}
+	if (!found) return null;
+	try {
+		save(file, data);
+		return null;
+	} catch (err) {
+		return err instanceof Error ? err.message : String(err);
 	}
 }
